@@ -1,6 +1,6 @@
 # Değişiklik günlüğü
 
-## Yayınlanmadı (hizmet faturaları ve net toplam)
+## v0.12.1 — 2026-11-30
 - **Hizmet faturaları varsayılan olarak dahil:** verilen hizmet faturaları (TRCODE 9) satışa, alınan hizmet
   faturaları (TRCODE 4) alışa sayılır; başlatma ekranındaki kutu artık işaretli gelir, kapatılabilir. Hizmet
   satırlarının hizmet kartı numarası malzeme kartıyla karışmasın diye malzemesiz sayılır. Faturalar ekranındaki
