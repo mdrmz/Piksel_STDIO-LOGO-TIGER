@@ -6,6 +6,8 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -53,6 +55,54 @@ def _bir_kez(fn):
     return sarili
 
 
+def _yil_ay(seri: pd.Series) -> pd.Series:
+    """'2026-03' biçiminde yıl-ay (strftime'dan çok daha hızlı); tarihi boş olanlar boş kalır."""
+    return seri.dt.to_period("M").astype(str).where(seri.notna())
+
+
+def _metin_kucuk(seri: pd.Series) -> pd.Series:
+    return seri.fillna("").astype(str).str.replace("I", "ı").str.replace("İ", "i").str.lower()
+
+
+def _parcalar(metin) -> list[str]:
+    """'abc, 120.01; xyz' -> küçük harfli parçalar (virgül/noktalı virgül/satır sonu ile ayrılır)."""
+    m = str(metin or "").replace("I", "ı").replace("İ", "i").lower()
+    return [x.strip() for x in re.split(r"[,;\n]", m) if x.strip()]
+
+
+def _eslesen_ref(df: pd.DataFrame, ref: str, kolonlar: list[str], metin) -> set:
+    """Kod ya da adında (herhangi bir parça) geçen kayıtların ref değerleri."""
+    parcalar = _parcalar(metin)
+    if not parcalar:
+        return set()
+    m = pd.Series(False, index=df.index)
+    for k in kolonlar:
+        k_ = _metin_kucuk(df[k])
+        for p_ in parcalar:
+            m |= k_.str.contains(p_, regex=False)
+    return set(df.loc[m, ref])
+
+
+FILTRE_ANAHTAR = ("cari", "urun", "grup", "temsilci", "iade")
+
+
+def filtre_temizle(f) -> dict:
+    """Gelişmiş filtre sözlüğü: yalnızca dolu alanlar. cari/urun: metin; grup/temsilci: liste; iade: 'haric' ya da yok."""
+    out = {}
+    f = f or {}
+    for k in ("cari", "urun"):
+        v = str(f.get(k) or "").strip()
+        if v:
+            out[k] = v
+    for k in ("grup", "temsilci"):
+        v = [str(x).strip() for x in (f.get(k) or []) if str(x).strip()]
+        if v:
+            out[k] = v
+    if f.get("iade") == "haric":
+        out["iade"] = "haric"
+    return out
+
+
 def tarih_araligi(bas: str | None, bit: str | None) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
     """'YYYY-MM-DD' metinleri -> (başlangıç günü 00:00, bitiş gününün ertesi 00:00). Boş/geçersiz olan None."""
     def gun(v):
@@ -76,14 +126,15 @@ def tarih_maskesi(seri: pd.Series, bas: str | None, bit: str | None) -> pd.Serie
 
 
 class Analiz:
-    def __init__(self, depo: str, ambar: int | None = None, bas: str | None = None, bit: str | None = None):
+    def __init__(self, depo: str, ambar: int | None = None, bas: str | None = None, bit: str | None = None,
+                 filtre: dict | None = None):
         """ambar: verilirse satış, alış ve stok yalnızca o ambara göre süzülür (ör. sadece MERKEZ DEPO).
         Cari bakiye/alacak ambara bağlı değildir; süzülmez.
         bas/bit ('YYYY-MM-DD'): verilirse satış ve alış bu tarih aralığına süzülür (iki uç dahil). Stok ve cari
         bakiye o anki son durumdur, süzülmez. Müşteri kaybı, ölü stok ve sipariş önerisi bitiş tarihine kadarki
         geçmişe bakar; "geçen yıl" karşılaştırmaları süzülmemiş veriden, seçilen aralığın bir yıl öncesiyle yapılır."""
         self._onbellek: dict = {}
-        self.con = sqlite3.connect(depo)
+        self.con = sqlite3.connect(depo, check_same_thread=False)   # önbellekteki örnek farklı istek iş parçacıklarında kullanılır
         q = lambda s: pd.read_sql_query(s, self.con)
         self.meta = dict(q("SELECT anahtar, deger FROM meta").values)
         self.cari = q("SELECT * FROM dim_cari")
@@ -124,6 +175,9 @@ class Analiz:
             self.alis = self.alis[self.alis["ambar"] == n].reset_index(drop=True)
             self.stok_ambar = self.stok_ambar[self.stok_ambar["ambar"] == n].reset_index(drop=True)
             self.stok = self.stok_ambar.groupby("malzeme_ref", as_index=False)["stok_miktar"].sum()
+        # gelişmiş filtre (cari, ürün, malzeme grubu, temsilci, iadeler): satış ve alışı süzer; stok ürün/gruba göre süzülür
+        self.filtre = filtre_temizle(filtre)
+        self._filtre_uygula()
         # tarih filtresi
         self.satis_tum = self.satis          # ambara göre süzülmüş, tarihe göre süzülmemiş (geçen yıl kıyası)
         self.satis_gecmis = self.satis       # bitiş tarihine kadarki tüm satışlar (müşteri kaybı, ölü stok, sipariş)
@@ -138,6 +192,48 @@ class Analiz:
                 self.satis_gecmis = self.satis_tum[self.satis_tum["tarih"] < s].reset_index(drop=True)
                 son = self.satis_gecmis["tarih"].max()
                 self.ref_tarih = son if pd.notna(son) else s - pd.Timedelta(days=1)
+
+    def _filtre_uygula(self):
+        f = self.filtre
+        if not f:
+            return
+        if "cari" in f:
+            cr = _eslesen_ref(self.cari, "cari_ref", ["cari_kod", "cari_ad"], f["cari"])
+            self.satis = self.satis[self.satis["cari_ref"].isin(cr)].reset_index(drop=True)
+            self.alis = self.alis[self.alis["cari_ref"].isin(cr)].reset_index(drop=True)
+        mal = None
+        if "urun" in f:
+            mal = _eslesen_ref(self.malzeme, "malzeme_ref", ["malzeme_kod", "malzeme_ad"], f["urun"])
+        if "grup" in f:
+            g = set(self.malzeme.loc[self.malzeme["grup_kod"].fillna("").replace("", "(grupsuz)").isin(f["grup"]), "malzeme_ref"])
+            mal = g if mal is None else (mal & g)
+        if mal is not None:
+            self.satis = self.satis[self.satis["malzeme_ref"].isin(mal)].reset_index(drop=True)
+            self.alis = self.alis[self.alis["malzeme_ref"].isin(mal)].reset_index(drop=True)
+            self.stok_ambar = self.stok_ambar[self.stok_ambar["malzeme_ref"].isin(mal)].reset_index(drop=True)
+            self.stok = self.stok[self.stok["malzeme_ref"].isin(mal)].reset_index(drop=True)
+        if "temsilci" in f and "satis_temsilci_ref" in self.satis.columns:
+            t = {int(x) for x in f["temsilci"] if str(x).lstrip("-").isdigit()}
+            self.satis = self.satis[self.satis["satis_temsilci_ref"].fillna(0).astype(int).isin(t)].reset_index(drop=True)
+        if f.get("iade") == "haric":
+            self.satis = self.satis[~self.satis["iade"]].reset_index(drop=True)
+
+    def filtre_etiketi(self) -> str:
+        """Panelde gösterilecek kısa özet: 'Cari: abc · Grup: 2 · iadeler hariç' (filtre yoksa boş)."""
+        f = self.filtre
+        parca = []
+        if "cari" in f:
+            parca.append(f"Cari: {f['cari']}")
+        if "urun" in f:
+            parca.append(f"Ürün: {f['urun']}")
+        if "grup" in f:
+            parca.append("Grup: " + ", ".join(f["grup"]))
+        if "temsilci" in f:
+            ad = dict(zip(self.temsilci["temsilci_ref"].astype(str), self.temsilci["temsilci_ad"].fillna("")))
+            parca.append("Temsilci: " + ", ".join(ad.get(str(x)) or str(x) for x in f["temsilci"]))
+        if f.get("iade") == "haric":
+            parca.append("iadeler hariç")
+        return " · ".join(parca)
 
     def tarih_etiketi(self) -> str:
         """'01.01.2025 – 31.12.2025' (filtre yoksa boş)."""
@@ -284,7 +380,7 @@ class Analiz:
 
     def aylik_pivot(self, seviye: str = "malzeme", deger: str = "miktar"):
         """Satırlar ürün (ya da cari), sütunlar ay: her ayın satış miktarı (ya da net tutarı) ve toplam."""
-        s = self.satis.assign(yil_ay=self.satis["tarih"].dt.strftime("%Y-%m"))
+        s = self.satis.assign(yil_ay=self.satis["tarih"].pipe(_yil_ay))
         ref = "malzeme_ref" if seviye == "malzeme" else "cari_ref"
         p = s.pivot_table(index=ref, columns="yil_ay", values=deger, aggfunc="sum", fill_value=0.0)
         p.columns = [str(c) for c in p.columns]
@@ -306,14 +402,14 @@ class Analiz:
 
     # ------------------------------------------------------------------ trend
     def aylik_trend(self):
-        s = self.satis.assign(yil_ay=self.satis["tarih"].dt.strftime("%Y-%m"))
-        a = self.alis.assign(yil_ay=self.alis["tarih"].dt.strftime("%Y-%m"))
+        s = self.satis.assign(yil_ay=self.satis["tarih"].pipe(_yil_ay))
+        a = self.alis.assign(yil_ay=self.alis["tarih"].pipe(_yil_ay))
         t = (s.groupby("yil_ay").agg(net_satis=("net_tutar", "sum"),
                                       fatura_sayisi=("fatura_no", "nunique"),
                                       musteri_sayisi=("cari_ref", "nunique"))
              .join(a.groupby("yil_ay").agg(net_alis=("net_tutar", "sum")), how="outer").fillna(0).reset_index())
         # geçen yılın aynı ayı: tarih filtresi o ayı dışarıda bırakmış olsa da süzülmemiş veriden
-        tum = self.satis_tum.groupby(self.satis_tum["tarih"].dt.strftime("%Y-%m"))["net_tutar"].sum()
+        tum = self.satis_tum.groupby(self.satis_tum["tarih"].pipe(_yil_ay))["net_tutar"].sum()
         t["gecen_yil_ayni_ay"] = t["yil_ay"].map(lambda ym: tum.get(f"{int(ym[:4]) - 1}{ym[4:]}", np.nan))
         t["yillik_degisim"] = t["net_satis"] / t["gecen_yil_ayni_ay"] - 1
         return t
@@ -655,7 +751,7 @@ class Analiz:
         dk = self.depo_kirilim()
         if dk is None:
             return None
-        s = self.satis.assign(yil_ay=self.satis["tarih"].dt.strftime("%Y-%m"))
+        s = self.satis.assign(yil_ay=self.satis["tarih"].pipe(_yil_ay))
         p = s.pivot_table(index="yil_ay", columns="ambar", values="net_tutar", aggfunc="sum", fill_value=0.0)
         p = p.reindex(columns=[n for n in dk["ambar"] if n in p.columns])
         p.columns = [dk.set_index("ambar").loc[n, "ambar_ad"] for n in p.columns]

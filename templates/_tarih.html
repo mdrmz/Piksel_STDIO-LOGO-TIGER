@@ -8,6 +8,12 @@
   .tarih-cubuk .hazir .btn { padding:3px 9px; font-size:12.5px; }
   .tarih-cubuk .not { flex-basis:100%; font-size:12.5px; color:var(--soluk); }
   .tarih-cubuk .etiket { font-weight:600; color:var(--lacivert); }
+  .tarih-cubuk details { flex-basis:100%; border-top:1px dashed var(--cizgi); padding-top:8px; }
+  .tarih-cubuk summary { cursor:pointer; font-weight:600; color:var(--lacivert); }
+  .tarih-cubuk .gf { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px 14px; margin-top:8px; align-items:start; }
+  .tarih-cubuk .gf label { display:block; font-size:12.5px; color:var(--soluk); margin-bottom:2px; }
+  .tarih-cubuk .gf input[type=text], .tarih-cubuk .gf select { width:100%; padding:5px 8px; border:1px solid #CBD2DC; border-radius:6px; font:inherit; font-size:13.5px; box-sizing:border-box; }
+  .tarih-cubuk .rozet-f { background:#E7EEF9; color:var(--lacivert); border-radius:12px; padding:2px 9px; font-size:12.5px; }
 </style>
 <form class="tarih-cubuk {{ 'aktif' if tf.aktif }}" method="post" action="/tarih/{{ tf.aid }}">
   <input type="hidden" name="donus" value="{{ tf.donus }}">
@@ -20,6 +26,25 @@
     <button class="btn kucuk {{ 'ikincil' if tf.aktif }}" name="temizle" value="1" title="Filtreyi kaldır">Tüm tarihler</button>
     {% for ad, b, s in tf.hazir %}<button class="btn kucuk {{ '' if (tf.bas == b and tf.bit == s) else 'ikincil' }}" name="aralik" value="{{ b }}|{{ s }}" title="{{ b }} – {{ s }}">{{ ad }}</button>{% endfor %}
   </span>
+  {% if tf.f_aktif %}<span class="rozet-f" title="Gelişmiş filtre açık">Filtre: {{ tf.f_etiket }}</span>{% endif %}
+  <details {{ 'open' if tf.f_aktif }}>
+    <summary>Gelişmiş filtre{% if tf.f_aktif %} (açık){% endif %}</summary>
+    <div class="gf">
+      <div><label>Cari (kod ya da ad; virgülle birden fazla)</label><input type="text" name="f_cari" value="{{ tf.f.cari or '' }}" placeholder="ör. 120.01, ABC"></div>
+      <div><label>Ürün (kod ya da ad; virgülle birden fazla)</label><input type="text" name="f_urun" value="{{ tf.f.urun or '' }}" placeholder="ör. çimento, 150.0"></div>
+      <div><label>Malzeme grubu (Ctrl ile çoklu)</label><select name="f_grup" multiple size="4">
+        {% for g in tf.secenek.gruplar %}<option value="{{ g }}" {{ 'selected' if g in (tf.f.grup or []) }}>{{ g }}</option>{% endfor %}</select></div>
+      {% if tf.secenek.temsilciler %}<div><label>Satış temsilcisi (Ctrl ile çoklu)</label><select name="f_temsilci" multiple size="4">
+        {% for r, ad in tf.secenek.temsilciler %}<option value="{{ r }}" {{ 'selected' if r in (tf.f.temsilci or []) }}>{{ ad }}</option>{% endfor %}</select></div>{% endif %}
+      <div><label>İadeler</label><label style="color:var(--yazi);font-size:13.5px"><input type="checkbox" name="f_iade" value="haric" {{ 'checked' if tf.f.iade == 'haric' }}> İadeleri hesaba katma</label></div>
+    </div>
+    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button class="btn kucuk">Filtreyi uygula</button>
+      {% if tf.f_aktif %}<button class="btn kucuk ikincil" name="filtre_temizle" value="1">Gelişmiş filtreyi kaldır</button>{% endif %}
+      {% if tf.f_aktif or tf.aktif %}<button class="btn kucuk ikincil" name="temizle_hepsi" value="1">Tüm filtreleri kaldır</button>{% endif %}
+      <span class="kucuk soluk">Panel, ABC listeleri, en çok satanlar, kârlılık, depo, temsilci, Excel ve PDF'e uygulanır; Faturalar ekranında cari ve ürün de aranır. Stok ürün ve gruba göre süzülür. Ürün/cari kartı ve veri kontrolü yalnızca tarih ve ambarı kullanır.</span>
+    </div>
+  </details>
   <span class="not">
     {% if tf.aktif %}<b>{{ tf.etiket }}</b> gösteriliyor. Bu aralık bütün ekranlarda (panel, ABC, ürün/cari kartı, faturalar, veri kontrolü),
       Excel, PDF, Power BI paketi ve yapay zekâda geçerli. Stok ve cari bakiye/alacak son durumdur, tarihe göre süzülmez.

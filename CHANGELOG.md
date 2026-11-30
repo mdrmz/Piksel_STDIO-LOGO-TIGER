@@ -1,5 +1,16 @@
 # Değişiklik günlüğü
 
+## v0.13.0 — 2026-11-30
+**Hız ve gelişmiş filtre.**
+- **Ekranlar arası geçiş hızlandı:** son açılan analizler bellekte tutulur; aynı analiz, ambar ve filtreyle ekran
+  değiştirince tablolar yeniden okunmaz, ABC/trend gibi hesaplar yeniden yapılmaz. Panelin aylık grafiği de
+  önbelleğe alınır; ay anahtarı üretimi hızlandırıldı. Demo veride panel ilk açılışta ~2,2 sn, sonrakilerde ~0,35 sn.
+- **Gelişmiş filtre (ortak üst çubuk):** tarih çubuğuna **Gelişmiş filtre** eklendi: cari (kod ya da ad, virgülle
+  birden fazla), ürün, malzeme grubu (çoklu), satış temsilcisi (çoklu) ve iadeleri hesaba katmama. Analiz başına
+  saklanır; panel, ABC listeleri, en çok satanlar, kârlılık, depo, temsilci, Excel ve PDF'e uygulanır. Faturalar
+  ekranında cari ve ürün aranır. Stok ürün ve gruba göre süzülür. Ürün/cari kartı ve veri kontrolü yalnızca tarih ve
+  ambarı kullanır. Açık filtre çubukta rozetle görünür; **Tüm filtreleri kaldır** düğmesi vardır.
+
 ## v0.12.1 — 2026-11-30
 - **Hizmet faturaları varsayılan olarak dahil:** verilen hizmet faturaları (TRCODE 9) satışa, alınan hizmet
   faturaları (TRCODE 4) alışa sayılır; başlatma ekranındaki kutu artık işaretli gelir, kapatılabilir. Hizmet

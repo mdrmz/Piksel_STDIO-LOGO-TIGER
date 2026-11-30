@@ -1512,3 +1512,23 @@ def test_toplu_fatura_haric(tmp_path, monkeypatch):
     assert net() == pytest.approx(n0 - f["analiz_tutar"].sum() + ilk_yari["analiz_tutar"].sum(), abs=0.01)
     c.post(f"/haric/{aid}/temizle", data={"tur": "fatura"})
     assert net() == pytest.approx(n0, abs=0.001)
+
+
+def test_gelismis_filtre(depo):
+    """Cari/ürün/grup/iade filtresi satış ve alışı süzer; filtresiz toplamla tutarlı olmalı."""
+    tum = Analiz(depo)
+    kod = tum.cari.loc[tum.cari["cari_ref"] == tum.satis["cari_ref"].iloc[0], "cari_kod"].iloc[0]
+    a = Analiz(depo, filtre={"cari": kod})
+    ref = set(tum.cari.loc[tum.cari["cari_kod"].str.lower().str.contains(kod.lower(), regex=False), "cari_ref"])
+    beklenen = tum.satis.loc[tum.satis["cari_ref"].isin(ref), "net_tutar"].sum()
+    assert a.ozet()["net_satis"] == pytest.approx(beklenen, abs=0.01)
+    assert 0 < a.ozet()["net_satis"] <= tum.ozet()["net_satis"] + 0.01
+    assert a.filtre_etiketi().startswith("Cari:")
+    # iadeler hariç: iade tutarı sıfır
+    assert Analiz(depo, filtre={"iade": "haric"}).ozet()["iade_tutar"] == 0
+    # grup filtresi: yalnızca o gruptaki ürünler
+    g = tum.malzeme["grup_kod"].replace("", "(grupsuz)").iloc[0]
+    ag = Analiz(depo, filtre={"grup": [g]})
+    assert set(ag.satis["malzeme_ref"]) <= set(tum.malzeme.loc[tum.malzeme["grup_kod"].replace("", "(grupsuz)") == g, "malzeme_ref"])
+    # boş filtre = filtresiz
+    assert Analiz(depo, filtre={"cari": "  "}).ozet()["net_satis"] == pytest.approx(tum.ozet()["net_satis"])

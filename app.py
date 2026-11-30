@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -203,6 +204,16 @@ def _tarih(klasor) -> tuple:
         return None, None
 
 
+def _filtre(klasor) -> dict:
+    """Gelişmiş filtre (cari, ürün, grup, temsilci, iadeler): tarih filtresiyle aynı dosyada, analiz başına saklanır."""
+    from core.analiz import filtre_temizle
+    try:
+        with open(_tarih_yolu(klasor), encoding="utf-8") as fh:
+            return filtre_temizle(json.load(fh).get("filtre"))
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def _tarih_hazir(bilgi):
     """Hızlı seçimler: verinin son tarihine göre (bugüne göre değil)."""
     try:
@@ -233,19 +244,33 @@ def detay_ay_ad(g):
 
 @app.route("/tarih/<aid>", methods=["POST"])
 def tarih_sec(aid):
+    from core.analiz import filtre_temizle
     klasor = _analiz_klasor(aid)
+    eski_bas, eski_bit = _tarih(klasor)
+    eski_filtre = _filtre(klasor)
     if request.form.get("aralik"):
         bas, _, bit = request.form["aralik"].partition("|")
+        filtre = eski_filtre
+    elif request.form.get("temizle_hepsi"):
+        bas = bit = ""
+        filtre = {}
     elif request.form.get("temizle"):
         bas = bit = ""
+        filtre = eski_filtre
+    elif request.form.get("filtre_temizle"):
+        bas, bit, filtre = eski_bas, eski_bit, {}
     else:
         bas, bit = request.form.get("bas", ""), request.form.get("bit", "")
+        filtre = filtre_temizle({
+            "cari": request.form.get("f_cari"), "urun": request.form.get("f_urun"),
+            "grup": request.form.getlist("f_grup"), "temsilci": request.form.getlist("f_temsilci"),
+            "iade": request.form.get("f_iade")})
     bas, bit = _tarih_gecerli(bas), _tarih_gecerli(bit)
     if bas and bit and bas > bit:
         bas, bit = bit, bas
-    if bas or bit:
+    if bas or bit or filtre:
         with open(_tarih_yolu(klasor), "w", encoding="utf-8") as fh:
-            json.dump({"bas": bas, "bit": bit}, fh)
+            json.dump({"bas": bas, "bit": bit, **({"filtre": filtre} if filtre else {})}, fh)
     elif os.path.exists(_tarih_yolu(klasor)):
         os.remove(_tarih_yolu(klasor))
     donus = request.form.get("donus") or f"/panel/{aid}"
@@ -517,7 +542,19 @@ def aktar_baslat():
     return redirect(url_for("bekle"))
 
 
+_GRAFIK_ONBELLEK: dict = {}
+
+
 def _grafik_aylik(t):
+    anahtar = (tuple(t["yil_ay"]), tuple(round(float(x), 2) for x in t["net_satis"]), tuple(round(float(x), 2) for x in t["net_alis"]))
+    if anahtar not in _GRAFIK_ONBELLEK:
+        if len(_GRAFIK_ONBELLEK) > 8:
+            _GRAFIK_ONBELLEK.clear()
+        _GRAFIK_ONBELLEK[anahtar] = _grafik_aylik_ciz(t)
+    return _GRAFIK_ONBELLEK[anahtar]
+
+
+def _grafik_aylik_ciz(t):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -548,12 +585,40 @@ def _ambar_param():
     return int(v)
 
 
+_ANALIZ_ONBELLEK: dict = {}   # son kullanılan analizler (yedek dosyası değişince ya da filtre değişince yenilenir)
+_ANALIZ_ONBELLEK_SINIR = 4
+
+
+def _analiz_onbellek_birak(klasor=None):
+    """Önbellekteki analizleri (yalnızca bu klasöre ait olanları, ya da hepsini) kapatıp bırakır."""
+    depo = os.path.join(klasor, "analiz.sqlite") if klasor else None
+    for k in [k for k in _ANALIZ_ONBELLEK if depo is None or k[0] == depo]:
+        try:
+            _ANALIZ_ONBELLEK.pop(k).con.close()
+        except Exception:
+            pass
+
+
 def _analiz_ac(aid, ambar=None, tarihli=True):
+    """Analizi açar. Aynı analiz, ambar ve filtreyle tekrar istenirse bellekteki örnek kullanılır: ekranlar arası geçişte
+    tablolar yeniden okunmaz ve hesaplanmış sonuçlar (ABC, trend…) yeniden hesaplanmaz."""
     klasor = _analiz_klasor(aid)
     with open(os.path.join(klasor, "bilgi.json"), encoding="utf-8") as fh:
         bilgi = json.load(fh)
     bas, bit = _tarih(klasor) if tarihli else (None, None)
-    a = Analiz(os.path.join(klasor, "analiz.sqlite"), ambar=ambar, bas=bas, bit=bit)
+    filtre = _filtre(klasor) if tarihli else {}
+    depo = os.path.join(klasor, "analiz.sqlite")
+    anahtar = (depo, os.stat(depo).st_mtime_ns, ambar, bas, bit, json.dumps(filtre, sort_keys=True))
+    a = _ANALIZ_ONBELLEK.pop(anahtar, None)
+    if a is None:
+        a = Analiz(depo, ambar=ambar, bas=bas, bit=bit, filtre=filtre)
+    _ANALIZ_ONBELLEK[anahtar] = a   # en sona: en son kullanılan
+    while len(_ANALIZ_ONBELLEK) > _ANALIZ_ONBELLEK_SINIR:
+        eski = _ANALIZ_ONBELLEK.pop(next(iter(_ANALIZ_ONBELLEK)))
+        try:
+            eski.con.close()
+        except Exception:
+            pass
     if ambar is not None and ambar not in {x["no"] for x in a.ambarlar}:
         abort(404)
     return klasor, bilgi, a
@@ -654,6 +719,11 @@ def _tarihli_args(klasor):
             args_["bas"] = bas
         if bit:
             args_["bit"] = bit
+    f = _filtre(klasor)
+    if f.get("cari") and "cari" not in args_ and "cari_kod" not in args_:
+        args_["cari"] = f["cari"]
+    if f.get("urun") and "urun" not in args_ and "urun_kod" not in args_:
+        args_["urun"] = f["urun"]
     return args_
 
 
@@ -1322,7 +1392,9 @@ def beklenmeyen(e):
 
 @app.route("/sil/<aid>", methods=["POST"])
 def sil(aid):
-    shutil.rmtree(_analiz_klasor(aid), ignore_errors=True)
+    klasor = _analiz_klasor(aid)
+    _analiz_onbellek_birak(klasor)   # açık bağlantı Windows'ta klasörün silinmesini engeller
+    shutil.rmtree(klasor, ignore_errors=True)
     return redirect(url_for("ana"))
 
 
@@ -1407,6 +1479,38 @@ def guncelleme_uygula():
 _TARIHLI = {"panel", "abc_liste", "satanlar", "urun_karti", "cari_karti", "ay_sayfa", "ara_sayfa", "faturalar_sayfa", "satirlar_sayfa", "kontrol_sayfa", "karsi_cari"}
 
 
+def _filtre_etiketi(f):
+    ad = {"cari": "Cari", "urun": "Ürün", "grup": "Grup", "temsilci": "Temsilci"}
+    p = [f"{ad[k]}: {', '.join(v) if isinstance(v, list) else v}" for k, v in f.items() if k in ad]
+    if f.get("iade") == "haric":
+        p.append("iadeler hariç")
+    return " · ".join(p)
+
+
+_SECENEK_ONBELLEK: dict = {}
+
+
+def _filtre_secenekleri(klasor):
+    """Filtre çubuğundaki grup ve temsilci listeleri (analiz başına bir kez okunur)."""
+    depo = os.path.join(klasor, "analiz.sqlite")
+    anahtar = (depo, os.stat(depo).st_mtime_ns)
+    if anahtar not in _SECENEK_ONBELLEK:
+        _SECENEK_ONBELLEK.clear()
+        con = sqlite3.connect(depo)
+        try:
+            gruplar = [r[0] or "(grupsuz)" for r in con.execute(
+                "SELECT DISTINCT COALESCE(NULLIF(grup_kod, ''), '(grupsuz)') FROM dim_malzeme ORDER BY 1")]
+            try:
+                temsilciler = [(str(r[0]), r[1] or r[2] or str(r[0])) for r in con.execute(
+                    "SELECT temsilci_ref, temsilci_ad, temsilci_kod FROM dim_temsilci ORDER BY 2")]
+            except sqlite3.Error:
+                temsilciler = []
+        finally:
+            con.close()
+        _SECENEK_ONBELLEK[anahtar] = {"gruplar": gruplar, "temsilciler": temsilciler}
+    return _SECENEK_ONBELLEK[anahtar]
+
+
 @app.context_processor
 def _tarih_cubugu():
     if request.endpoint not in _TARIHLI or not (request.view_args or {}).get("aid"):
@@ -1424,7 +1528,9 @@ def _tarih_cubugu():
                    "etiket": f"{g(bas)} – {g(bit)}" if (bas or bit) else "",
                    "veri_bas": str(bilgi.get("tarih_bas") or "")[:10], "veri_bit": str(bilgi.get("tarih_bit") or "")[:10],
                    "hazir": _tarih_hazir(bilgi), "donus": request.full_path.rstrip("?"),
-                   "faturalar": request.endpoint in ("faturalar_sayfa", "satirlar_sayfa")}}
+                   "faturalar": request.endpoint in ("faturalar_sayfa", "satirlar_sayfa"),
+                   "f": _filtre(klasor), "f_aktif": bool(_filtre(klasor)), "f_etiket": _filtre_etiketi(_filtre(klasor)),
+                   "secenek": _filtre_secenekleri(klasor)}}
 
 
 def _bos_degil(v):
