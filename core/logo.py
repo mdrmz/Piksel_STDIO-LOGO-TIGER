@@ -44,6 +44,9 @@ TRCODE_AD = {
 }
 SATIS = {7: 1, 8: 1, 2: -1, 3: -1}
 ALIS = {1: 1, 6: -1}
+# Hizmet faturaları (hizmet satırları açıkken): verilen hizmet satış, alınan hizmet alış gibi sayılır
+SATIS_HIZMET = {**SATIS, 9: 1}
+ALIS_HIZMET = {**ALIS, 4: 1}
 MALIYET_KAYNAGI = (1, 13, 14, 50)   # alış, üretimden giriş, devir, sayım fazlası: birim maliyet bu girişlerden alınır
 
 # INVOICE.TRCODE anlamları (fatura türleri)
@@ -184,7 +187,7 @@ def _maliyet_ata(d: pd.DataFrame, gunluk: pd.DataFrame) -> pd.Series:
 @dataclass
 class AktarimAyari:
     sadece_faturali: bool = True     # faturalanmamış irsaliyeleri satışa sayma
-    hizmetleri_dahil_et: bool = False  # LINETYPE=4 hizmet satırları
+    hizmetleri_dahil_et: bool = True   # LINETYPE=4 hizmet satırları; verilen/alınan hizmet faturaları (TRCODE 9 / 4)
 
 
 def _firma_oku(kaynak, firma: Firma, donemler: list[str], ayar: AktarimAyari, say, coklu: bool) -> dict:
@@ -257,6 +260,8 @@ def _firma_oku(kaynak, firma: Firma, donemler: list[str], ayar: AktarimAyari, sa
     iptal = (st["CANCELLED"].fillna(0).astype(int) == 1) | (st["fatura_iptal"].fillna(0).astype(int) == 1)
     k["iptal_satir"] = int(iptal.sum())
     linetypes = [0, 4] if ayar.hizmetleri_dahil_et else [0]
+    # hizmet satırlarının STOCKREF'i hizmet kartını gösterir (malzeme kartı değil): aynı numaralı bir malzemeyle karışmasın
+    st.loc[st["LINETYPE"].fillna(0).astype(int) == 4, "STOCKREF"] = 0
     malzeme_disi = ~st["LINETYPE"].fillna(0).astype(int).isin(linetypes)
     k["malzeme_disi_satir"] = int((malzeme_disi & ~iptal).sum())
 
@@ -273,7 +278,7 @@ def _firma_oku(kaynak, firma: Firma, donemler: list[str], ayar: AktarimAyari, sa
     tip = pd.to_numeric(fs["LINETYPE"], errors="coerce").fillna(0).astype(int)
     trc = pd.to_numeric(fs["TRCODE"], errors="coerce").fillna(0).astype(int)
     durum = np.select(
-        [iptal[fs.index], ~tip.isin(linetypes), ~trc.isin(list(SATIS) + list(ALIS))],
+        [iptal[fs.index], ~tip.isin(linetypes), ~trc.isin(list(SATIS_HIZMET if ayar.hizmetleri_dahil_et else SATIS) + list(ALIS_HIZMET if ayar.hizmetleri_dahil_et else ALIS))],
         ["İptal", "Analiz dışı: " + tip.map(SATIR_TIPI_AD).fillna("Diğer") + " satırı",
          "Analiz dışı: " + trc.map(TRCODE_AD).fillna("Diğer") + " hareketi"], "Analizde")
     fatura_satir = pd.DataFrame({
@@ -424,8 +429,8 @@ def aktar_coklu(kaynak, secimler: list[tuple[Firma, list[str]]], hedef_db: str, 
         d["iade"] = isaret < 0
         return d
 
-    satis = _fakt(SATIS, "satis")
-    alis = _fakt(ALIS, "alis")
+    satis = _fakt(SATIS_HIZMET if ayar.hizmetleri_dahil_et else SATIS, "satis")
+    alis = _fakt(ALIS_HIZMET if ayar.hizmetleri_dahil_et else ALIS, "alis")
 
     # ---- maliyet: her satış satırına o tarihteki son alış birim maliyeti (firmalar arası da sürer)
     say("Satış maliyetleri hesaplanıyor (son alış fiyatına göre)…")

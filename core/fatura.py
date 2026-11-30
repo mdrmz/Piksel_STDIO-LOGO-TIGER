@@ -23,8 +23,8 @@ TUR_GRUP = {
     "hizmet": ("Hizmet faturası", (4, 9)),
     "diger": ("Diğer (proforma, fiyat farkı…)", ()),
 }
-ISARET = {7: 1, 8: 1, 2: -1, 3: -1, 1: 1, 6: -1}   # iadeler eksi
-SATIS_TR, ALIS_TR = (7, 8, 2, 3), (1, 6)
+ISARET = {7: 1, 8: 1, 9: 1, 2: -1, 3: -1, 1: 1, 4: 1, 6: -1}   # iadeler eksi; 9 verilen, 4 alınan hizmet
+SATIS_TR, ALIS_TR = (7, 8, 9, 2, 3), (1, 4, 6)
 FARK_ESIK = 1.0   # TL: bu kadarın altı yuvarlama sayılır
 # fatura satırlarında saklanan Logo ham alanları (core/logo.py): satır dökümü ve Logo ile sağlama
 HAM_KOLON = ("linetype", "logo_miktar", "birim_katsayi", "logo_total", "logo_distdisc", "logo_vatmatrah",
@@ -236,7 +236,7 @@ def ozet(f: pd.DataFrame, urun_s: pd.DataFrame | None) -> dict:
     o = {
         "fatura": int(len(f)), "iptal": int(f["iptal"].sum()), "haric": int((f["haric"] & ~f["iptal"]).sum()), "fark": int((f["fark"].abs() > FARK_ESIK).sum()),
         "satis_net": float(tutar[g["trcode"].isin(SATIS_TR)].sum()),
-        "satis_brut": float(g.loc[g["trcode"].isin((7, 8)), "analiz_tutar"].sum()),
+        "satis_brut": float(g.loc[g["trcode"].isin((7, 8, 9)), "analiz_tutar"].sum()),
         "satis_iade": float(g.loc[g["trcode"].isin((2, 3)), "analiz_tutar"].sum()),
         "alis_net": float(tutar[g["trcode"].isin(ALIS_TR)].sum()),
         "logo_net": float((g["logo_net"].fillna(0) * g["isaret"].where(g["isaret"] != 0, 1)).sum()),
@@ -298,7 +298,7 @@ def satir_hesap(s: pd.DataFrame) -> dict:
         x = a[a["trcode"].isin(trc)]
         return {"tutar": float(x["net_tutar"].sum()), "satir": int(len(x)), "fatura": int(x[["donem", "fatura_ref"]].drop_duplicates().shape[0])}
 
-    h = {"satis": top((7, 8)), "satis_iade": top((2, 3)), "alis": top((1,)), "alis_iade": top((6,))}
+    h = {"satis": top((7, 8, 9)), "satis_iade": top((2, 3)), "alis": top((1, 4)), "alis_iade": top((6,))}
     h["net_satis"] = h["satis"]["tutar"] - h["satis_iade"]["tutar"]
     h["net_alis"] = h["alis"]["tutar"] - h["alis_iade"]["tutar"]
     d = s[s["durum"] != "Analizde"]
@@ -444,7 +444,7 @@ def satir_excel(s: pd.DataFrame, h: dict, yol: str, baslik_not: str = "", satir_
     for j, b in enumerate(["Kalem", "Tutar (TL)", "Satır", "Fatura"]):
         ws.write(2, j, b, bf)
     r = 3
-    for ad, k, isaret in [("Satış satırları (TRCODE 7, 8)", "satis", ""), ("− Satış iadesi satırları (TRCODE 2, 3)", "satis_iade", "-"),
+    for ad, k, isaret in [("Satış satırları (TRCODE 7, 8, hizmet 9)", "satis", ""), ("− Satış iadesi satırları (TRCODE 2, 3)", "satis_iade", "-"),
                           ("Alış satırları (TRCODE 1)", "alis", ""), ("− Alış iadesi satırları (TRCODE 6)", "alis_iade", "-")]:
         ws.write(r, 0, ad), ws.write_number(r, 1, h[k]["tutar"], para), ws.write_number(r, 2, h[k]["satir"]), ws.write_number(r, 3, h[k]["fatura"])
         r += 1

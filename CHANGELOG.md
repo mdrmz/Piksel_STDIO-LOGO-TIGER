@@ -1,5 +1,12 @@
 # Değişiklik günlüğü
 
+## Yayınlanmadı (hizmet faturaları ve net toplam)
+- **Hizmet faturaları varsayılan olarak dahil:** verilen hizmet faturaları (TRCODE 9) satışa, alınan hizmet
+  faturaları (TRCODE 4) alışa sayılır; başlatma ekranındaki kutu artık işaretli gelir, kapatılabilir. Hizmet
+  satırlarının hizmet kartı numarası malzeme kartıyla karışmasın diye malzemesiz sayılır. Faturalar ekranındaki
+  satış/alış özetleri ve satır dökümü aynı kuralı izler.
+- **Faturalar listesi:** Logo'nun KDV hariç net tutarı (`NETTOTAL − TOTALVAT`) ayrı sütun oldu; genel toplamın (KDV dahil) yanında görünür, sıralanabilir.
+
 ## v0.12.0 — 2026-11-16
 **En çok satanlar:** seçilen tarih aralığında (ör. sadece Ekim) en çok satılan ürünler, kârdan bağımsız.
 - Panelde **En çok satılan ürünler** kutusu: "Bu dönemde en çok satılan ürün: …" satırı ve ilk 10 ürün; **Tutara göre**
